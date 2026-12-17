@@ -112,25 +112,7 @@ def changed_files(base_ref: str) -> list[str]:
 
 
 def file_to_label(path: str) -> str | None:
-    """Map an existing filesystem path to its bazel label.
-
-    Walks up from the file's directory until a BUILD.bazel/BUILD is found.
-    Returns None when the file no longer exists on disk — deletions are
-    handled separately in :func:`affected_packages`, since a deleted path
-    has no resolvable label (`bazel query` would exit 7) and the natural
-    parent-walk would mis-attribute it to whichever surviving ancestor
-    package has a BUILD file (often the repo root).
-
-    Also returns None when the only enclosing BUILD is the repo root. The
-    root package declares no ``tf_module`` (its BUILD has only tf_format /
-    buildifier / alias), so a stray file like ``terraform/aws/root/README.md``
-    — which lands in package "" purely by parent-walk — is *not* a declared
-    target there. ``tf_module`` globs ``**/*``, so files inside a real module
-    package (even nested ones) are declared and resolve fine; only files with
-    no ``tf_module`` ancestor fall through to root. Such a label exits 7 and
-    fails the *entire* ``rdeps`` query, and the file isn't a dep of any module
-    anyway, so skip it.
-    """
+    """Map an existing file to its bazel label, or None if it has no usable label."""
     p = Path(path)
     if not p.is_file():
         return None
@@ -164,6 +146,17 @@ def deleted_file_package(path: str, root_packages: set[str]) -> str | None:
         if pkg in root_packages:
             return pkg
     return None
+
+
+def source_files_in_graph(plan_targets: list[str]) -> set[str]:
+    """Return labels of all source files in the transitive deps of plan_targets."""
+    result = subprocess.run(
+        ["bazel", "query", f'kind("source file", deps(set({" ".join(plan_targets)})))'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return set(result.stdout.splitlines())
 
 
 def affected_targets(base_ref: str, plan_targets: list[str]) -> set[str]:
@@ -215,6 +208,12 @@ def affected_targets(base_ref: str, plan_targets: list[str]) -> set[str]:
                 affected.update(pkg_targets[pkg])
 
     file_labels = [lbl for lbl in (file_to_label(f) for f in existing_files) if lbl]
+    if not file_labels:
+        return affected
+
+    # An undeclared label (e.g. a stray file inside a package) fails the whole rdeps query.
+    declared = source_files_in_graph(plan_targets)
+    file_labels = [lbl for lbl in file_labels if lbl in declared]
     if not file_labels:
         return affected
 
