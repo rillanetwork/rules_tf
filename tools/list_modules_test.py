@@ -183,6 +183,35 @@ class AffectedTargetsTest(unittest.TestCase):
             },
         )
 
+    def test_undeclared_file_does_not_reach_rdeps(self):
+        declared = "//terraform/modules/api:main.tf"
+
+        def bazel_query(cmd, **_):
+            query = cmd[-1]
+            if query.startswith('kind("source file"'):
+                return mock.Mock(stdout=f"{declared}\n")
+            self.assertNotIn("README.md", query)
+            self.assertIn(declared, query)
+            return mock.Mock(stdout="//terraform/dev:api.plan\n")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            list_modules,
+            "changed_files",
+            return_value=["terraform/dev/README.md", "terraform/modules/api/main.tf"],
+        ), mock.patch.object(list_modules.subprocess, "run", side_effect=bazel_query):
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                for d, f in (("dev", "README.md"), ("modules/api", "main.tf")):
+                    pkg = Path("terraform", d)
+                    pkg.mkdir(parents=True)
+                    (pkg / "BUILD.bazel").touch()
+                    (pkg / f).touch()
+                affected = list_modules.affected_targets("origin/main", self.PLAN_TARGETS)
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(affected, {"//terraform/dev:api.plan"})
+
 
 if __name__ == "__main__":
     unittest.main()
